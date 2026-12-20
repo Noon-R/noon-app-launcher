@@ -1,7 +1,7 @@
 # 現在の引き継ぎ
 
 更新日: 2026-12-20
-対象: Noon Launcher（Windows）。main に変更をまとめる。プッシュ先は未設定。
+対象: Noon Launcher（Windows）。非公開の GitHub Noon-R/noon-app-launcher の main に同期。アプリ機能と Project Kit は 04087df に含まれる。
 
 ## できたこと
 - 既存の Web URL／Windows の EXE・引数なし LNK に加え、カードごとに GitHub、GitLab、開発フォルダを登録できる。起動先なしの開発専用カードも作れる。
