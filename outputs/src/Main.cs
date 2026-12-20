@@ -63,7 +63,14 @@ namespace Noon {
         public Card(Entry item) {Data=item;}
         public string Name {get{return Data.Name;}}
         public string Kind {get{return Data.Kind;}}
-        public string Target {get{return Data.Target;}}
+        public string Target {get{return Kind=="Project"?"開発用の登録":Data.Target;}}
+        public Visibility LaunchVisibility {get{return Data.Demo || Kind=="Project"?Visibility.Collapsed:Visibility.Visible;}}
+        public Visibility GitHubVisibility {get{return LinkVisibility(Data.GitHub);}}
+        public Visibility GitLabVisibility {get{return LinkVisibility(Data.GitLab);}}
+        public Visibility FolderVisibility {get{return LinkVisibility(Data.Folder);}}
+        public Visibility LinksVisibility {get{return LinkVisibility(Data.GitHub ?? Data.GitLab ?? Data.Folder);}}
+        Visibility LinkVisibility(string value) {return Data.Demo || String.IsNullOrEmpty(value)?Visibility.Collapsed:Visibility.Visible;}
+        public string KindLabel {get{return Kind=="Project"?"開発":Kind;}}
         public string TypeGlyph {get{return Kind=="Web"?"\uE774":"\uE7F8";}}
         public string StarHint {get{return Data.Favorite?"お気に入りから外す":"お気に入りに追加";}}
         public string OpenHint {get{return Name+" を開く";}}
@@ -90,7 +97,7 @@ namespace Noon {
         public readonly Grid Root;
         public readonly Library Db;
         public List<Entry> VisibleItems {get;private set;}
-        readonly TextBox search,name,target;
+        readonly TextBox search,name,target,github,gitlab,folder;
         readonly RadioButton local;
         readonly ItemsControl cards;
         readonly Grid overlay;
@@ -120,6 +127,7 @@ namespace Noon {
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("View.xaml"))
                 Root=(Grid)XamlReader.Load(stream);
             search=Get<TextBox>("Search");name=Get<TextBox>("TitleBox");target=Get<TextBox>("TargetBox");
+            github=Get<TextBox>("GitHubBox");gitlab=Get<TextBox>("GitLabBox");folder=Get<TextBox>("FolderBox");
             local=Get<RadioButton>("Local");
             cards=Get<ItemsControl>("Cards");
             overlay=Get<Grid>("Overlay");
@@ -133,6 +141,7 @@ namespace Noon {
             On("Cancel",Close);
             On("Close",Close);
             On("Browse",Browse);
+            On("BrowseFolder",BrowseFolder);
             On("Save",Save);
             On("Remove",Remove);
             local.Checked+=delegate{TypeChanged();};
@@ -162,7 +171,7 @@ namespace Noon {
                 switch(b.Tag as string) {
                     case "Star":Db.Toggle(item.Id);Refresh(false);break;
                     case "Edit":if(!item.Demo)Edit(item);break;
-                    case "Launch":Db.Open(item.Id);break;
+                    case "Launch":case "GitHub":case "GitLab":case "Folder":Db.Open(item.Id,(string)b.Tag);break;
                 }
             });
         }
@@ -178,7 +187,7 @@ namespace Noon {
             string query=search.Text.Trim();
             var results=all.Where(i=>Match(i,section) &&
                 (i.Name.IndexOf(query,StringComparison.CurrentCultureIgnoreCase)>=0 ||
-                 i.Target.IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0));
+                 new[]{i.Target,i.GitHub,i.GitLab,i.Folder}.Any(t=>t!=null && t.IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0)));
             VisibleItems=(alphabetical ? results.OrderBy(i=>i.Name,StringComparer.CurrentCultureIgnoreCase):results).ToList();
             cards.ItemsSource=VisibleItems.Select(i=>new Card(i)).ToList();
             if(scroll)Get<ScrollViewer>("Scroll").ScrollToTop();
@@ -217,7 +226,7 @@ namespace Noon {
         }
         void TypeChanged() {
             bool windows=local.IsChecked==true;
-            Get<TextBlock>("TargetLabel").Text=windows?"起動先のファイル":"起動先の URL";
+            Get<TextBlock>("TargetLabel").Text=windows?"起動先のファイル（任意）":"起動先の URL（任意）";
             Get<TextBlock>("TargetHint").Text=windows?"信頼できる .exe または引数なしの .lnk を選んでください。":"http:// または https:// で始まる URL を入力してください。";
             Get<Button>("Browse").Visibility=Show(windows);
             error.Text="";
@@ -233,6 +242,9 @@ namespace Noon {
             TypeChanged();
             name.Text=item==null?"":item.Name;
             target.Text=item==null?"":item.Target;
+            github.Text=item==null?"":item.GitHub ?? "";
+            gitlab.Text=item==null?"":item.GitLab ?? "";
+            folder.Text=item==null?"":item.Folder ?? "";
             SelectIcon(item==null?Db.Items.Count%6:item.Icon);
             Get<CheckBox>("Pinned").IsChecked=item==null?section=="Favorites":item.Favorite;
             Get<Grid>("LibraryPanel").IsEnabled=false;
@@ -246,6 +258,19 @@ namespace Noon {
             target.Text=pick.FileName;
             if(String.IsNullOrWhiteSpace(name.Text))name.Text=Path.GetFileNameWithoutExtension(pick.FileName);
         }
+        sealed class DialogOwner : System.Windows.Forms.IWin32Window {
+            public DialogOwner(IntPtr handle) {Handle=handle;}
+            public IntPtr Handle {get;private set;}
+        }
+        void BrowseFolder() {
+            using(var pick=new System.Windows.Forms.FolderBrowserDialog {
+                Description="ローカルの開発フォルダを選択",ShowNewFolderButton=false,
+                SelectedPath=Directory.Exists(folder.Text)?folder.Text:""}) {
+                var window=Window.GetWindow(Root);
+                var result=window==null?pick.ShowDialog():pick.ShowDialog(new DialogOwner(new System.Windows.Interop.WindowInteropHelper(window).Handle));
+                if(result==System.Windows.Forms.DialogResult.OK) folder.Text=pick.SelectedPath;
+            }
+        }
         void Close() {
             overlay.Visibility=Visibility.Collapsed;
             Get<Grid>("LibraryPanel").IsEnabled=true;
@@ -253,8 +278,11 @@ namespace Noon {
             search.Focus();
         }
         void Save() {
-            var entry=new Entry { Id=editing==null?null:editing.Id,Name=name.Text.Trim(),Kind=local.IsChecked==true?"Windows":"Web",
-                Favorite=Get<CheckBox>("Pinned").IsChecked==true,Target=target.Text.Trim(),Icon=icon };
+            string launch=target.Text.Trim();
+            var entry=new Entry { Id=editing==null?null:editing.Id,Name=name.Text.Trim(),
+                Kind=launch.Length==0?"Project":local.IsChecked==true?"Windows":"Web",
+                Favorite=Get<CheckBox>("Pinned").IsChecked==true,Target=launch,Icon=icon,
+                GitHub=github.Text.Trim(),GitLab=gitlab.Text.Trim(),Folder=folder.Text.Trim() };
             Db.Save(entry);
             if(!Match(entry,section))section="All";
             search.Clear();
@@ -274,7 +302,7 @@ namespace Noon {
         public void Keys(object sender,KeyEventArgs e) {
             if(overlay.Visibility==Visibility.Visible) {
                 if(e.Key==Key.Escape) {Close();e.Handled=true;}
-                else if(e.Key==Key.Enter && (name.IsKeyboardFocusWithin || target.IsKeyboardFocusWithin)) {Try(Save);e.Handled=true;}
+                else if(e.Key==Key.Enter && (name.IsKeyboardFocusWithin || target.IsKeyboardFocusWithin || github.IsKeyboardFocusWithin || gitlab.IsKeyboardFocusWithin || folder.IsKeyboardFocusWithin)) {Try(Save);e.Handled=true;}
                 return;
             }
             if(Keyboard.Modifiers==ModifierKeys.Control && e.Key==Key.K){search.Focus();search.SelectAll();e.Handled=true;}

@@ -18,6 +18,9 @@ namespace Noon {
         [DataMember(IsRequired=true)] public string Target {get;set;}
         [DataMember] public bool Favorite {get;set;}
         [DataMember] public int Icon {get;set;}
+        [DataMember(EmitDefaultValue=false)] public string GitHub {get;set;}
+        [DataMember(EmitDefaultValue=false)] public string GitLab {get;set;}
+        [DataMember(EmitDefaultValue=false)] public string Folder {get;set;}
         public bool Demo {get;set;}
         public Entry Copy() {return (Entry)MemberwiseClone();}
     }
@@ -65,6 +68,24 @@ namespace Noon {
             return value;
         }
 
+        public static string ValidateFolder(string path) {
+            if (String.IsNullOrEmpty(path) || path.Length<3 || path.Length>259 ||
+                !((path[0]>='A' && path[0]<='Z') || (path[0]>='a' && path[0]<='z')) ||
+                path[1]!=':' || path[2]!='\\' || path.IndexOf(':',2)>=0 ||
+                path.IndexOfAny(new[]{'/','"','?','*','<','>','|'})>=0 || path.Any(Char.IsControl))
+                throw new InvalidDataException("ローカルの開発フォルダを絶対パスで指定してください。");
+            string clean=path.Length>3 ? path.TrimEnd('\\') : path;
+            if(clean.Length<3 || clean.Length>3 && clean.Substring(3).Split('\\').Any(p=>p.Length==0 || p.EndsWith(".") || p.EndsWith(" ")))
+                throw new InvalidDataException("開発フォルダのパスを確認してください。");
+            var drive=new DriveInfo(clean.Substring(0,3)).DriveType;
+            if((drive!=DriveType.Fixed && drive!=DriveType.Removable && drive!=DriveType.Ram) || !Directory.Exists(clean))
+                throw new InvalidDataException("ローカルの開発フォルダが見つかりません。");
+            for(var d=new DirectoryInfo(clean);d!=null;d=d.Parent)
+                if((d.Attributes & FileAttributes.ReparsePoint)!=0)
+                    throw new InvalidDataException("リンク経由ではなく、実際の開発フォルダを指定してください。");
+            return clean;
+        }
+
         static void LocalFile(string path,bool allowLink) {
             if (path.Length<4 || path.Length>259 || !Char.IsLetter(path[0]) || path[0]>127 ||
                 path[1]!=':' || path[2]!='\\' || path.IndexOf(':',2)>=0 ||
@@ -107,12 +128,17 @@ namespace Noon {
                     Guid id;
                     if(state==null || state.Items==null || state.Items.Any(i=>i==null ||
                         !Guid.TryParseExact(i.Id,"N",out id) || String.IsNullOrWhiteSpace(i.Name) ||
-                        String.IsNullOrWhiteSpace(i.Target) || (i.Kind!="Web" && i.Kind!="Windows") ||
+                        !StoredTarget(i) ||
                         i.Icon<0 || i.Icon>5) ||
                         state.Items.GroupBy(i=>i.Id).Any(g=>g.Count()>1))throw new SerializationException();
                     if(state.DemoStars==null) state.DemoStars=new List<string>();
                 } catch(SerializationException e) {throw new InvalidDataException("登録データを読み込めません。ファイルは上書きしていません。\n"+file,e);}
             }
+        }
+        static bool StoredTarget(Entry i) {
+            if(i.Kind=="Project")return String.IsNullOrEmpty(i.Target) &&
+                new[]{i.GitHub,i.GitLab,i.Folder}.Any(s=>!String.IsNullOrWhiteSpace(s));
+            return (i.Kind=="Web" || i.Kind=="Windows") && !String.IsNullOrWhiteSpace(i.Target);
         }
         public List<Entry> All() {
             var list=Items.ToList();
@@ -156,7 +182,11 @@ namespace Noon {
             Entry value=entry.Copy();
             if(value.Demo || String.IsNullOrWhiteSpace(value.Name) || value.Name.Length>64 ||
                 value.Icon<0 || value.Icon>5) throw new InvalidDataException("アプリ名を入力してください（64文字以内）。");
-            Targets.Validate(value.Kind,value.Target);
+            if(!StoredTarget(value))throw new InvalidDataException("起動先、リポジトリ URL、開発フォルダのいずれかを登録してください。");
+            if(value.Kind!="Project") Targets.Validate(value.Kind,value.Target);
+            value.GitHub=Optional(value.GitHub,false);
+            value.GitLab=Optional(value.GitLab,false);
+            value.Folder=Optional(value.Folder,true);
             Update(s=>{
                 if(value.Id==null) {
                     value.Id=Guid.NewGuid().ToString("N");
@@ -169,12 +199,25 @@ namespace Noon {
             });
         }
         public void Remove(string id) {Update(s=>s.Items.RemoveAll(e=>e.Id==id));}
-        public void Open(string id) {
+        static string Optional(string value,bool folder) {
+            if(String.IsNullOrWhiteSpace(value))return null;
+            return folder ? Targets.ValidateFolder(value) : Targets.Validate("Web",value);
+        }
+        public void Open(string id) {Open(id,"Launch");}
+        public void Open(string id,string action) {
             var item=state.Items.FirstOrDefault(i=>i.Id==id);
-            if(item==null)throw new InvalidDataException("登録したアプリだけ起動できます。");
-            var target=Targets.Validate(item.Kind,item.Target);
-            var info=new ProcessStartInfo {FileName=target,UseShellExecute=true,Verb="open",Arguments=""};
-            if(item.Kind=="Windows") info.WorkingDirectory=Path.GetDirectoryName(target);
+            if(item==null)throw new InvalidDataException("登録したプロジェクトだけ開けます。");
+            string value;
+            switch(action) {
+                case "Launch": value=item.Kind=="Project"?null:Targets.Validate(item.Kind,item.Target); break;
+                case "GitHub": value=Optional(item.GitHub,false); break;
+                case "GitLab": value=Optional(item.GitLab,false); break;
+                case "Folder": value=Optional(item.Folder,true); break;
+                default: throw new InvalidDataException("開く対象を確認してください。");
+            }
+            if(value==null)throw new InvalidDataException("この開き先は登録されていません。");
+            var info=new ProcessStartInfo {FileName=value,UseShellExecute=true,Verb="open",Arguments=""};
+            if(action=="Launch" && item.Kind=="Windows") info.WorkingDirectory=Path.GetDirectoryName(value);
             run(info);
         }
     }
